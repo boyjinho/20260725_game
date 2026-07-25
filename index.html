@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>비행기 조종 게임</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #0b1220;
+    overflow: hidden;
+    font-family: 'Segoe UI', sans-serif;
+    user-select: none;
+  }
+  #wrap {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    background: linear-gradient(#87ceeb, #4a90d9);
+    display: block;
+    box-shadow: 0 0 40px rgba(0,0,0,0.6);
+  }
+  #hud {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    color: #fff;
+    font-size: 20px;
+    font-weight: bold;
+    text-shadow: 1px 1px 3px rgba(0,0,0,0.6);
+    pointer-events: none;
+  }
+  #hud div { margin-bottom: 4px; }
+  #fuelBarBg {
+    width: 160px;
+    height: 14px;
+    background: rgba(255,255,255,0.3);
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid rgba(255,255,255,0.5);
+  }
+  #fuelBar {
+    height: 100%;
+    width: 100%;
+    background: linear-gradient(90deg, #ffd93d, #ff6b3d);
+    transition: width 0.15s linear;
+  }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    text-align: center;
+    background: rgba(10, 16, 30, 0.6);
+  }
+  #overlay h1 {
+    font-size: 40px;
+    margin: 0 0 10px;
+    text-shadow: 2px 2px 6px rgba(0,0,0,0.6);
+  }
+  #overlay p {
+    font-size: 16px;
+    line-height: 1.6;
+    max-width: 420px;
+    opacity: 0.9;
+  }
+  #overlay button {
+    margin-top: 18px;
+    padding: 12px 32px;
+    font-size: 18px;
+    font-weight: bold;
+    border: none;
+    border-radius: 8px;
+    background: #ffd93d;
+    color: #3a2a00;
+    cursor: pointer;
+    box-shadow: 0 4px 0 #c9a300;
+  }
+  #overlay button:active {
+    transform: translateY(2px);
+    box-shadow: 0 2px 0 #c9a300;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="900" height="600"></canvas>
+  <div id="hud">
+    <div id="score">점수: 0</div>
+    <div id="best">최고점수: 0</div>
+    <div id="fuelBarBg"><div id="fuelBar"></div></div>
+  </div>
+  <div id="overlay">
+    <h1 id="title">✈️ 비행기 조종 게임</h1>
+    <p id="msg">
+      화살표 키 또는 WASD로 비행기를 조종하세요.<br>
+      산과 구름 장애물을 피하고, 연료통(⛽)을 모아 계속 비행하세요!<br>
+      스페이스바로 미사일을 발사해 장애물을 파괴할 수 있어요.
+    </p>
+    <button id="startBtn">게임 시작</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const fuelBar = document.getElementById('fuelBar');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('startBtn');
+const titleEl = document.getElementById('title');
+const msgEl = document.getElementById('msg');
+
+let best = Number(localStorage.getItem('planeGameBest') || 0);
+bestEl.textContent = '최고점수: ' + best;
+
+let keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) e.preventDefault();
+  if (e.key === ' ' && running) fireBullet();
+});
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+function up()    { return keys['arrowup']    || keys['w']; }
+function down()  { return keys['arrowdown']  || keys['s']; }
+function left()  { return keys['arrowleft']  || keys['a']; }
+function right() { return keys['arrowright'] || keys['d']; }
+
+let plane, obstacles, fuels, bullets, particles;
+let score, fuel, speed, running, spawnTimer, fuelSpawnTimer, elapsed;
+
+function resetGame() {
+  plane = { x: 140, y: H/2, vy: 0, vx: 0, angle: 0, w: 60, h: 30 };
+  obstacles = [];
+  fuels = [];
+  bullets = [];
+  particles = [];
+  score = 0;
+  fuel = 100;
+  speed = 4;
+  elapsed = 0;
+  spawnTimer = 0;
+  fuelSpawnTimer = 0;
+  running = true;
+}
+
+function fireBullet() {
+  bullets.push({ x: plane.x + plane.w/2, y: plane.y, r: 4 });
+}
+
+// ---- Obstacle shapes: mountain (ground) or cloud (air) ----
+function spawnObstacle() {
+  const type = Math.random() < 0.5 ? 'mountain' : 'cloud';
+  if (type === 'mountain') {
+    const h = 100 + Math.random() * 160;
+    obstacles.push({
+      type, x: W + 40, y: H - h, w: 90, h, hit: false
+    });
+  } else {
+    const size = 50 + Math.random() * 40;
+    const y = 40 + Math.random() * (H - 300);
+    obstacles.push({
+      type, x: W + 40, y, w: size * 1.6, h: size, hit: false
+    });
+  }
+}
+
+function spawnFuel() {
+  const y = 60 + Math.random() * (H - 160);
+  fuels.push({ x: W + 40, y, r: 16, taken: false });
+}
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function update(dt) {
+  elapsed += dt;
+  speed = 4 + Math.min(elapsed / 12, 6);
+
+  // plane control
+  const accel = 0.5;
+  if (up())    plane.vy -= accel;
+  if (down())  plane.vy += accel;
+  if (left())  plane.vx -= accel * 0.6;
+  if (right()) plane.vx += accel * 0.6;
+  plane.vy *= 0.9;
+  plane.vx *= 0.9;
+  plane.y += plane.vy;
+  plane.x += plane.vx;
+  plane.angle = Math.max(-0.4, Math.min(0.4, plane.vy * 0.06));
+
+  plane.x = Math.max(20, Math.min(W * 0.6, plane.x));
+  plane.y = Math.max(20, Math.min(H - 20, plane.y));
+
+  // fuel drains
+  fuel -= dt * 4;
+  if (fuel <= 0) { fuel = 0; endGame(); return; }
+
+  // spawn obstacles
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnObstacle();
+    spawnTimer = Math.max(0.55, 1.4 - elapsed / 40);
+  }
+  fuelSpawnTimer -= dt;
+  if (fuelSpawnTimer <= 0) {
+    spawnFuel();
+    fuelSpawnTimer = 3 + Math.random() * 3;
+  }
+
+  // move obstacles
+  for (const o of obstacles) o.x -= speed;
+  obstacles = obstacles.filter(o => o.x + o.w > -50 && !o.dead);
+
+  // move fuels
+  for (const f of fuels) f.x -= speed;
+  fuels = fuels.filter(f => f.x + f.r > -50 && !f.taken);
+
+  // move bullets
+  for (const b of bullets) b.x += 10;
+  bullets = bullets.filter(b => b.x < W + 20 && !b.dead);
+
+  // bullet vs obstacle
+  const planeHit = { x: plane.x - plane.w/2 + 8, y: plane.y - plane.h/2 + 6, w: plane.w - 16, h: plane.h - 12 };
+
+  for (const o of obstacles) {
+    for (const b of bullets) {
+      if (b.dead) continue;
+      if (b.x > o.x && b.x < o.x + o.w && b.y > o.y && b.y < o.y + o.h) {
+        b.dead = true;
+        o.dead = true;
+        score += 5;
+        spawnParticles(o.x + o.w/2, o.y + o.h/2);
+      }
+    }
+    if (!o.dead && rectsOverlap(planeHit, o)) {
+      endGame();
+      return;
+    }
+  }
+
+  // fuel pickup
+  for (const f of fuels) {
+    const dx = f.x - plane.x, dy = f.y - plane.y;
+    if (Math.hypot(dx, dy) < f.r + 22) {
+      f.taken = true;
+      fuel = Math.min(100, fuel + 30);
+      score += 10;
+    }
+  }
+
+  // particles
+  for (const p of particles) { p.x += p.vx; p.y += p.vy; p.life -= dt; }
+  particles = particles.filter(p => p.life > 0);
+
+  score += dt * 6;
+}
+
+function spawnParticles(x, y) {
+  for (let i = 0; i < 10; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 6,
+      vy: (Math.random() - 0.5) * 6,
+      life: 0.5 + Math.random() * 0.3,
+      color: Math.random() < 0.5 ? '#ffb703' : '#fb5607'
+    });
+  }
+}
+
+function drawBackground() {
+  ctx.fillStyle = '#4a90d9';
+  ctx.fillRect(0, 0, W, H);
+  // ground strip
+  ctx.fillStyle = '#3d7a3d';
+  ctx.fillRect(0, H - 20, W, 20);
+}
+
+function drawPlane() {
+  ctx.save();
+  ctx.translate(plane.x, plane.y);
+  ctx.rotate(plane.angle);
+  // body
+  ctx.fillStyle = '#e63946';
+  ctx.beginPath();
+  ctx.moveTo(-plane.w/2, 0);
+  ctx.lineTo(plane.w/2, -6);
+  ctx.lineTo(plane.w/2 + 14, 0);
+  ctx.lineTo(plane.w/2, 6);
+  ctx.closePath();
+  ctx.fill();
+  // tail
+  ctx.fillStyle = '#c1121f';
+  ctx.beginPath();
+  ctx.moveTo(-plane.w/2, 0);
+  ctx.lineTo(-plane.w/2 - 12, -14);
+  ctx.lineTo(-plane.w/2 + 6, -2);
+  ctx.closePath();
+  ctx.fill();
+  // wing
+  ctx.fillStyle = '#f1faee';
+  ctx.beginPath();
+  ctx.moveTo(-6, 0);
+  ctx.lineTo(10, 18);
+  ctx.lineTo(20, 18);
+  ctx.lineTo(6, 0);
+  ctx.closePath();
+  ctx.fill();
+  // cockpit
+  ctx.fillStyle = '#a8dadc';
+  ctx.beginPath();
+  ctx.ellipse(10, -3, 8, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawObstacles() {
+  for (const o of obstacles) {
+    if (o.type === 'mountain') {
+      ctx.fillStyle = '#6b4226';
+      ctx.beginPath();
+      ctx.moveTo(o.x, H);
+      ctx.lineTo(o.x + o.w/2, o.y);
+      ctx.lineTo(o.x + o.w, H);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.moveTo(o.x + o.w/2, o.y);
+      ctx.lineTo(o.x + o.w/2 - 14, o.y + 24);
+      ctx.lineTo(o.x + o.w/2 + 14, o.y + 24);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      const cx = o.x + o.w/2, cy = o.y + o.h/2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, o.w/2, o.h/2, 0, 0, Math.PI*2);
+      ctx.ellipse(cx - o.w/4, cy + o.h/6, o.w/3, o.h/2.2, 0, 0, Math.PI*2);
+      ctx.ellipse(cx + o.w/4, cy + o.h/6, o.w/3, o.h/2.2, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+}
+
+function drawFuels() {
+  for (const f of fuels) {
+    ctx.font = (f.r * 2) + 'px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('⛽', f.x, f.y);
+  }
+}
+
+function drawBullets() {
+  ctx.fillStyle = '#ffdd00';
+  for (const b of bullets) {
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(p.life, 0);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+let lastTime = null;
+function loop(t) {
+  if (!running) return;
+  if (lastTime === null) lastTime = t;
+  const dt = Math.min((t - lastTime) / 1000, 0.05);
+  lastTime = t;
+
+  update(dt);
+
+  drawBackground();
+  drawObstacles();
+  drawFuels();
+  drawParticles();
+  drawBullets();
+  drawPlane();
+
+  scoreEl.textContent = '점수: ' + Math.floor(score);
+  fuelBar.style.width = fuel + '%';
+
+  requestAnimationFrame(loop);
+}
+
+function endGame() {
+  running = false;
+  const finalScore = Math.floor(score);
+  if (finalScore > best) {
+    best = finalScore;
+    localStorage.setItem('planeGameBest', best);
+  }
+  bestEl.textContent = '최고점수: ' + best;
+  titleEl.textContent = '💥 게임 오버';
+  msgEl.innerHTML = `점수: <b>${finalScore}</b> &nbsp; | &nbsp; 최고점수: <b>${best}</b><br>다시 도전해보세요!`;
+  startBtn.textContent = '다시 시작';
+  overlay.classList.remove('hidden');
+}
+
+startBtn.addEventListener('click', () => {
+  overlay.classList.add('hidden');
+  resetGame();
+  lastTime = null;
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
